@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from hamcrest import assert_that, contains_exactly, equal_to
@@ -81,3 +82,30 @@ def test_details_fill_only_what_the_book_lacks():
     filled = goodreads.fill(book, {"isbn": "123", "pages": 1, "year": None})
 
     assert_that((filled.isbn, filled.pages, filled.year), equal_to(("123", 300, None)))
+
+
+def challenged(url, **params):
+    """The profile as Goodreads serves it to a script since 2026-12: a challenge, no body."""
+    return SimpleNamespace(status_code=202, headers={"x-amzn-waf-action": "challenge"}, text="")
+
+
+def test_a_challenged_profile_has_no_count(monkeypatch):
+    monkeypatch.setattr(goodreads, "get", challenged)
+    assert goodreads.get_shelf_size("1", "to-read") is None
+
+
+def test_following_takes_the_widget_books_when_the_profile_is_challenged(monkeypatch):
+    monkeypatch.setattr(goodreads, "get_shelf_size", lambda user, shelf: None)
+    monkeypatch.setattr(goodreads, "get", lambda url, **params: Answer())
+    # The second widget book has no cover, so no ID: it would be searched for.
+    monkeypatch.setattr(goodreads, "search_book_id", lambda title, author: None)
+    books = goodreads.get_shelf("https://www.goodreads.com/review/list/1?shelf=to-read", {}, counted=False)
+    assert_that(sorted(book.title for book in books), contains_exactly("Don't Panic", "El deseo"))
+
+
+def test_a_render_fails_when_the_profile_is_challenged(monkeypatch):
+    monkeypatch.setattr(goodreads, "get_shelf_size", lambda user, shelf: None)
+    monkeypatch.setattr(goodreads, "get", lambda url, **params: Answer())
+    with pytest.raises(ShelfError):
+        goodreads.get_shelf("https://www.goodreads.com/review/list/1?shelf=to-read", {})
+

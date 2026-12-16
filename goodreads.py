@@ -151,10 +151,16 @@ def shelf_of(url: str) -> tuple[str, str]:
     return parts.path.rstrip("/").rsplit("/", 1)[1], dict(parse_qsl(parts.query))["shelf"]
 
 
-def get_shelf_size(user: str, shelf: str) -> int:
-    text = get(PROFILE_URL.format(user=user)).text
+def get_shelf_size(user: str, shelf: str) -> int | None:
+    """The shelf's book count from the profile, or None when Goodreads challenges the visit.
+
+    Since 2026-12 the profile answers a script with a 202 and x-amzn-waf-action: challenge,
+    an empty body, from a home address as from a server's."""
+    r = get(PROFILE_URL.format(user=user))
+    if r.headers.get("x-amzn-waf-action") == "challenge":
+        return None
     name = re.escape(shelf)
-    match = re.search(rf'shelf={name}"[^>]*>\s*{name}&lrm;\s*\((\d+)\)', text)
+    match = re.search(rf'shelf={name}"[^>]*>\s*{name}&lrm;\s*\((\d+)\)', r.text)
     if not match:
         raise ShelfError(f"no count of {shelf} on the profile of {user}")
     return int(match[1])
@@ -234,23 +240,31 @@ def fill(book: Book, details: dict) -> Book:
     return replace(book, **{key: value for key, value in details.items() if getattr(book, key) is None and value is not None})
 
 
-def get_shelf(url: str, known: dict[str, Book], details: bool = False) -> list[Book]:
-    """Every book of a shelf, newest added first, filled from the books an earlier fetch saw."""
+def get_shelf(url: str, known: dict[str, Book], details: bool = False, counted: bool = True) -> list[Book]:
+    """Every book of a shelf, newest added first, filled from the books an earlier fetch saw.
+
+    `counted` False takes the books the widget shows when the profile's count cannot be read:
+    right for following, which only files books never filed and takes none away; a render,
+    which would drop a book the widget missed, keeps it True and fails instead."""
     user, shelf = shelf_of(url)
     size = get_shelf_size(user, shelf)
+    if size is None:
+        if counted:
+            raise ShelfError(f"{shelf}: Goodreads challenged the profile, no count to check against")
+        print(f"{shelf}: Goodreads challenged the profile; the widget's books, uncounted", file=sys.stderr)
     newest = get_widget(user, shelf, "date_added", "d")
     oldest = get_widget(user, shelf, "date_added", "a")[::-1]
     found = {entry["url"] for entry in newest + oldest}
     middle = {}
     for sort, order in OTHER_SORTS:
-        if len(found) + len(middle) >= size:
+        if size is not None and len(found) + len(middle) >= size:
             break
         for entry in get_widget(user, shelf, sort, order):
             if entry["url"] not in found:
                 middle.setdefault(entry["url"], entry)
     entries = {entry["url"]: entry for entry in newest + list(middle.values()) + oldest}
     # A lost book must not read as one taken off the shelf.
-    if len(entries) != size:
+    if size is not None and len(entries) != size:
         raise ShelfError(f"{shelf}: the widget showed {len(entries)} of {size} books")
     books = [to_book(entry, known.get(entry["url"]), details) for entry in entries.values()]
     # Newest added first, as the feed had them; a book first seen now goes on top. With no
@@ -297,10 +311,10 @@ def get_known(id: str, data_dir: Path) -> dict[str, Book]:
     return known
 
 
-def get_list(url: str, id: str, data_dir: Path, details: bool = False) -> list[Book]:
+def get_list(url: str, id: str, data_dir: Path, details: bool = False, counted: bool = True) -> list[Book]:
     if cached := get_cached(id, data_dir):
         return cached
-    books = get_shelf(url, get_known(id, data_dir), details)
+    books = get_shelf(url, get_known(id, data_dir), details, counted)
     set_cached(id, data_dir, books)
     return books
 
@@ -548,7 +562,7 @@ def follow_list(url: str, id: str, args):
 
     # Only a book seen for the first time is read from its page: a known one keeps what
     # the cache holds, so a run reads a page per new book and no more.
-    books = get_list(url, id, args.data_dir, details=True)
+    books = get_list(url, id, args.data_dir, details=True, counted=False)
     shelfmark = Shelfmark(config.shelfmark_url, api_key, config.shelfmark_user_id)
     counts = follow(books, id, args.data_dir, shelfmark)
     print(f"follow {id}: " + " ".join(f"{k}={v}" for k, v in counts.items()))
