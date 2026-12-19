@@ -109,3 +109,36 @@ def test_a_render_fails_when_the_profile_is_challenged(monkeypatch):
     with pytest.raises(ShelfError):
         goodreads.get_shelf("https://www.goodreads.com/review/list/1?shelf=to-read", {})
 
+
+def a_book(title, author, review):
+    return Book(title=title, url=f"https://www.goodreads.com/review/show/{review}", book_id=None,
+                description=None, pages=None, author=author, isbn=None,
+                read_date=datetime(2026, 1, 1, tzinfo=UTC), rating=None, year=None)
+
+
+def test_a_render_keeps_the_books_the_widget_missed_when_uncounted(monkeypatch):
+    monkeypatch.setattr(goodreads, "get_shelf_size", lambda user, shelf: None)
+    monkeypatch.setattr(goodreads, "get", lambda url, **params: Answer())
+    monkeypatch.setattr(goodreads, "search_book_id", lambda title, author: None)
+    lost = a_book("Pedro Páramo", "Juan Rulfo", 99)
+    books = goodreads.get_shelf("https://www.goodreads.com/review/list/1?shelf=to-read", {}, counted=False, last=[lost])
+    assert_that(sorted(book.title for book in books), contains_exactly("Don't Panic", "El deseo", "Pedro Páramo"))
+
+
+def test_a_book_the_widget_shows_is_not_kept_twice(monkeypatch):
+    monkeypatch.setattr(goodreads, "get_shelf_size", lambda user, shelf: None)
+    monkeypatch.setattr(goodreads, "get", lambda url, **params: Answer())
+    monkeypatch.setattr(goodreads, "search_book_id", lambda title, author: None)
+    shown = a_book("Don't Panic", "Belén Gopegui", 11)
+    books = goodreads.get_shelf("https://www.goodreads.com/review/list/1?shelf=to-read", {}, counted=False, last=[shown])
+    assert_that([book.title for book in books].count("Don't Panic"), equal_to(1))
+
+
+def test_a_counted_shelf_keeps_nothing_from_before(monkeypatch):
+    monkeypatch.setattr(goodreads, "get_shelf_size", lambda user, shelf: 2)
+    monkeypatch.setattr(goodreads, "get", lambda url, **params: Answer())
+    monkeypatch.setattr(goodreads, "search_book_id", lambda title, author: None)
+    gone = a_book("Pedro Páramo", "Juan Rulfo", 99)
+    books = goodreads.get_shelf("https://www.goodreads.com/review/list/1?shelf=to-read", {}, last=[gone])
+    assert_that(sorted(book.title for book in books), contains_exactly("Don't Panic", "El deseo"))
+

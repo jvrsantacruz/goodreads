@@ -240,12 +240,20 @@ def fill(book: Book, details: dict) -> Book:
     return replace(book, **{key: value for key, value in details.items() if getattr(book, key) is None and value is not None})
 
 
-def get_shelf(url: str, known: dict[str, Book], details: bool = False, counted: bool = True) -> list[Book]:
+def get_shelf(
+    url: str,
+    known: dict[str, Book],
+    details: bool = False,
+    counted: bool = True,
+    last: list[Book] | None = None,
+) -> list[Book]:
     """Every book of a shelf, newest added first, filled from the books an earlier fetch saw.
 
-    `counted` False takes the books the widget shows when the profile's count cannot be read:
-    right for following, which only files books never filed and takes none away; a render,
-    which would drop a book the widget missed, keeps it True and fails instead."""
+    `counted` False takes the books the widget shows when the profile's count cannot be read.
+    Following needs no more: it files books never filed and takes none away. A render would
+    drop a book the widget missed, so it passes `last`, the previous fetch: uncounted, every
+    book of it the widget did not show is kept, as the count would have demanded.
+    """
     user, shelf = shelf_of(url)
     size = get_shelf_size(user, shelf)
     if size is None:
@@ -267,10 +275,25 @@ def get_shelf(url: str, known: dict[str, Book], details: bool = False, counted: 
     if size is not None and len(entries) != size:
         raise ShelfError(f"{shelf}: the widget showed {len(entries)} of {size} books")
     books = [to_book(entry, known.get(entry["url"]), details) for entry in entries.values()]
+    if size is None and last:
+        books += keep_lost(books, last)
     # Newest added first, as the feed had them; a book first seen now goes on top. With no
     # earlier fetch the order is the widget's, and render takes it from the previous list.
     books.sort(key=lambda book: book.read_date, reverse=True)
     return books
+
+
+def keep_lost(books: list[Book], last: list[Book]) -> list[Book]:
+    """The books of the previous fetch missing from this one, by review URL.
+
+    Without a count a lost book cannot be told from one taken off the shelf, so it stays;
+    one truly taken off goes on the first run that can count again.
+    """
+    seen = {book.url for book in books}
+    kept = [book for book in last if book.url not in seen]
+    if kept:
+        print(f"kept {len(kept)} books the widget did not show, uncounted", file=sys.stderr)
+    return kept
 
 
 def to_book(entry: dict, known: Book | None, details: bool = False) -> Book:
@@ -311,10 +334,22 @@ def get_known(id: str, data_dir: Path) -> dict[str, Book]:
     return known
 
 
-def get_list(url: str, id: str, data_dir: Path, details: bool = False, counted: bool = True) -> list[Book]:
+def get_last(id: str, data_dir: Path) -> list[Book]:
+    """The books of the newest earlier fetch of the shelf, or none."""
+    caches = sorted(data_dir.glob(f"books-{id}-*.json"))
+    if not caches:
+        return []
+    with caches[-1].open() as stream:
+        return [Book(**book) for book in json.load(stream, object_hook=json_deserializer)]
+
+
+def get_list(
+    url: str, id: str, data_dir: Path, details: bool = False, counted: bool = True, keep: bool = False
+) -> list[Book]:
     if cached := get_cached(id, data_dir):
         return cached
-    books = get_shelf(url, get_known(id, data_dir), details, counted)
+    last = get_last(id, data_dir) if keep else None
+    books = get_shelf(url, get_known(id, data_dir), details, counted, last)
     set_cached(id, data_dir, books)
     return books
 
@@ -531,7 +566,9 @@ def get_previous_list(path: Path) -> dict[str, datetime]:
 
 
 def render_list(url: str, name: str, id: str, args):
-    books = get_list(url, id, args.data_dir)
+    # Uncounted when Goodreads challenges the profile, which it does to a script since
+    # 2026-12; the previous fetch's books stand in for the count.
+    books = get_list(url, id, args.data_dir, counted=False, keep=True)
     # The widget has no dates: a book keeps the date and place the list gave it, a new
     # one goes first, dated the run that first saw it.
     previous = get_previous_list(args.listas_dir / name)
